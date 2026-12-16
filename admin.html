@@ -13,6 +13,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Manrope:wght@300;400;500;600;700&display=swap"
     rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer data-reviora-chartjs="true"></script>
   <style>
     html {
       scroll-behavior: smooth
@@ -91,9 +92,9 @@ let ADMIN_SESSION = { token: null, expiresAt: 0 };
 const cx = (...a) => a.filter(Boolean).join(' ');
 const CATEGORIES = [
   { label: 'Necklaces',         value: 'necklaces' },
+  { label: 'Necklace Set',      value: 'necklace-sets' },
   { label: 'Earrings',          value: 'earrings' },
   { label: 'Bracelets',         value: 'bracelets' },
-  { label: 'Rings',             value: 'rings' },
   { label: 'Chains',            value: 'chains' },
   { label: 'Other Accessories', value: 'other-accessories' },
 ];
@@ -110,6 +111,10 @@ const AVAILABILITY = [
   { id: 'made_to_order', label: 'Made to Order' },
 ];
 
+// SECURITY: every Edge Function called via AdminAPI must validate the
+// Authorization: Bearer <admin token> server-side (for Supabase Auth tokens,
+// call supabase.auth.getUser(token), then verify profiles.role === 'admin').
+// Never trust a userId or role supplied in the request body.
 const AdminAPI = {
   isConfigured() {
     return CONFIG.SUPABASE_URL && !CONFIG.SUPABASE_URL.includes('YOUR-PROJECT') &&
@@ -220,6 +225,8 @@ function Inbox({ onUnseenCount }) {
   const reload = async () => {
     setLoading(true); setError('');
     try {
+      // admin-orders-list must return AWB, courier, tracking timestamps/history,
+      // shipping_cost_actual, packaging_cost, payment_fee and nested order_items.
       const r = await AdminAPI.call('admin-orders-list', {});
       const list = r.orders || [];
       setOrders(list);
@@ -239,7 +246,11 @@ function Inbox({ onUnseenCount }) {
   };
 
   const fmt = (n) => '₹' + new Intl.NumberFormat('en-IN').format(Math.round(Number(n) * 100) / 100);
-  const fmtDate = (s) => s ? new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  const fmtDate = (s) => {
+    if (!s) return '';
+    const d = new Date(s);
+    return Number.isFinite(d.getTime()) ? d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  };
 
   if (loading) return (<div className="space-y-2">{Array.from({length:4}).map((_,i)=><div key={i} className="h-20 rounded-xl skeleton"/>)}</div>);
   if (error) return (<div className="rounded-2xl border border-red-300 bg-red-50 p-4 text-sm text-red-800">{error}</div>);
@@ -258,7 +269,7 @@ function Inbox({ onUnseenCount }) {
                 <span className="serif text-lg">{o.order_number}</span>
               </div>
               <span className="text-[10px] tracking-[0.18em] uppercase text-cocoa/50">{fmtDate(o.created_at)}</span>
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                 <span className={cx('px-2.5 py-1 rounded-full text-[9px] font-bold tracking-[0.15em] uppercase',
                   o.payment_status === 'paid' ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800')}>
                   {o.payment_status}
@@ -268,6 +279,24 @@ function Inbox({ onUnseenCount }) {
                   o.order_status === 'cancelled' ? 'bg-red-100 text-red-800' : 'bg-cocoa/10 text-cocoa')}>
                   {o.order_status}
                 </span>
+                <span className={cx('px-2.5 py-1 rounded-full text-[9px] font-bold tracking-[0.15em] uppercase',
+                  o.tracking_status === 'delivered' ? 'bg-green-100 text-green-800' :
+                  o.tracking_status === 'rto' ? 'bg-red-100 text-red-800' :
+                  o.tracking_status === 'ndr' ? 'bg-orange-100 text-orange-800' :
+                  o.tracking_status === 'out_for_delivery' ? 'bg-amber-100 text-amber-800' :
+                  o.tracking_status === 'in_transit' ? 'bg-blue-100 text-blue-800' : 'bg-cocoa/10 text-cocoa')}>
+                  {o.tracking_status || 'pending'}
+                </span>
+                {o.awb_number && (
+                  <span className="text-[9px] tracking-[0.12em] uppercase text-cocoa/60">
+                    AWB: <strong className="font-mono">{o.awb_number}</strong>{o.courier_name ? ` · ${o.courier_name}` : ''}
+                    <button type="button" className="ml-2 underline text-gold" onClick={() => {
+                      const awb = String(o.awb_number);
+                      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(awb).catch(() => window.prompt('Copy AWB', awb));
+                      else window.prompt('Copy AWB', awb);
+                    }}>Copy</button>
+                  </span>
+                )}
                 {unseen && (
                   <button onClick={() => markSeen(o.id)} disabled={marking === o.id}
                     className="ml-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gold text-ivory text-[9px] font-bold tracking-[0.15em] uppercase hover:bg-cocoa transition-colors disabled:opacity-50">
@@ -282,6 +311,40 @@ function Inbox({ onUnseenCount }) {
                 <p className="text-sm font-medium">{o.customer_name}</p>
                 <p className="text-xs text-cocoa/70 mt-1">{o.phone}{o.email ? ' · ' + o.email : ''}</p>
                 <p className="text-xs text-cocoa/60 mt-1 leading-relaxed">{o.address_line}, {o.city}, {o.state} {o.postal_code}, {o.country}</p>
+              </div>
+              <div className="sm:col-span-2 rounded-xl border border-beige/60 bg-white/60 p-3">
+                <p className="text-[10px] tracking-[0.2em] uppercase text-cocoa/50 mb-2">Tracking</p>
+                {o.awb_number ? (
+                  <div className="space-y-2">
+                    <p className="text-xs text-cocoa/70">
+                      Status: <strong className="capitalize">{String(o.tracking_status || 'pending').replace(/_/g, ' ')}</strong>
+                      {o.tracking_last_updated && <> · Last updated: {fmtDate(o.tracking_last_updated)}</>}
+                    </p>
+                    {o.tracking_last_updated && !['delivered', 'rto'].includes(o.tracking_status) &&
+                      Number.isFinite(new Date(o.tracking_last_updated).getTime()) &&
+                      Date.now() - new Date(o.tracking_last_updated).getTime() > 2 * 60 * 60 * 1000 && (
+                      <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        Tracking may be stale. Last synced: {fmtDate(o.tracking_last_updated)}. Check the n8n NimbusPost workflow.
+                      </p>
+                    )}
+                    {Array.isArray(o.tracking_history) && o.tracking_history.length > 0 && (
+                      <details className="text-xs text-cocoa/70 mt-2">
+                        <summary className="cursor-pointer text-gold hover:underline">View scan history ({o.tracking_history.length})</summary>
+                        <ul className="mt-2 space-y-1 pl-3 border-l border-beige">
+                          {[...o.tracking_history].sort((a, b) => {
+                            const ta = new Date(a.timestamp || a.date || a.created_at || 0).getTime() || 0;
+                            const tb = new Date(b.timestamp || b.date || b.created_at || 0).getTime() || 0;
+                            return tb - ta;
+                          }).map((ev, i) => (
+                            <li key={i}><span className="text-cocoa/50">{fmtDate(ev.timestamp || ev.date || ev.created_at)}</span> — {ev.status || ev.message || ev.tag || ev.activity || 'Update'}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-cocoa/50 italic">Awaiting dispatch — AWB not yet assigned.</p>
+                )}
               </div>
               <div>
                 <p className="text-[10px] tracking-[0.2em] uppercase text-cocoa/50 mb-2">Items ({items.length})</p>
@@ -302,6 +365,733 @@ function Inbox({ onUnseenCount }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+
+/* ---------------- ANALYTICS HELPERS ---------------- */
+
+// The admin-orders-list Edge Function must return the tracking fields and
+// order_items for each order. For large datasets (>1,000 orders), move search
+// to a server-side ilike query instead of filtering the loaded list in-browser.
+function ensureChartJs() {
+  if (window.Chart) return Promise.resolve(window.Chart);
+  if (window.__revioraChartJsPromise) return window.__revioraChartJsPromise;
+  window.__revioraChartJsPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-reviora-chartjs]');
+    const script = existing || document.createElement('script');
+    const timer = window.setTimeout(() => reject(new Error('Chart.js loading timed out.')), 12000);
+    const finish = () => {
+      window.clearTimeout(timer);
+      if (window.Chart) resolve(window.Chart);
+      else reject(new Error('Chart.js did not initialize.'));
+    };
+    script.addEventListener('load', finish, { once: true });
+    script.addEventListener('error', () => {
+      window.clearTimeout(timer);
+      reject(new Error('Unable to load Chart.js.'));
+    }, { once: true });
+    if (!existing) {
+      script.src = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js';
+      script.async = true;
+      script.dataset.revioraChartjs = 'true';
+      document.head.appendChild(script);
+    } else if (window.Chart) {
+      finish();
+    }
+  });
+  return window.__revioraChartJsPromise;
+}
+
+function downloadCSV(filename, rows) {
+  if (!Array.isArray(rows) || !rows.length) {
+    window.alert('There is no data to export.');
+    return;
+  }
+  const headers = Object.keys(rows[0]);
+  const escapeCell = (value) => {
+    let s = value == null ? '' : (typeof value === 'object' ? JSON.stringify(value) : String(value));
+    // Prevent spreadsheet formula injection for text values, while keeping
+    // genuine numeric values (including negative profit) numeric in spreadsheets.
+    if (typeof value !== 'number' && /^[\s]*[=+\-@]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const csv = '\uFEFF' + [headers.map(escapeCell).join(','), ...rows.map(row => headers.map(h => escapeCell(row[h])).join(','))].join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function ChartPanel({ title, labels, values, color = '#A68A5B', emptyText = 'No product sales in this period.' }) {
+  const canvasRef = useRef(null);
+  const chartRef = useRef(null);
+  const [chartError, setChartError] = useState('');
+  const labelsKey = JSON.stringify(labels || []);
+  const valuesKey = JSON.stringify(values || []);
+
+  useEffect(() => {
+    let active = true;
+    setChartError('');
+    if (chartRef.current) {
+      chartRef.current.destroy();
+      chartRef.current = null;
+    }
+    if (!labels || !labels.length || !values || !values.some(v => Number(v) > 0)) return () => { active = false; };
+
+    ensureChartJs().then(() => {
+      if (!active || !canvasRef.current) return;
+      const ctx = canvasRef.current.getContext('2d');
+      if (!ctx) {
+        setChartError('This browser could not create a chart canvas.');
+        return;
+      }
+      chartRef.current = new window.Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: title,
+            data: values,
+            backgroundColor: color,
+            borderRadius: 7,
+            borderSkipped: false,
+            maxBarThickness: 26
+          }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: { duration: 250 },
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: context => ' ' + new Intl.NumberFormat('en-IN').format(Number(context.parsed.x || 0)) } }
+          },
+          scales: {
+            x: { beginAtZero: true, grid: { color: 'rgba(74,59,42,.08)' }, ticks: { color: '#756653' } },
+            y: { grid: { display: false }, ticks: { color: '#4A3B2A', autoSkip: false } }
+          }
+        }
+      });
+    }).catch(error => {
+      if (active) setChartError(error.message || 'Chart.js is unavailable.');
+    });
+
+    return () => {
+      active = false;
+      if (chartRef.current) {
+        chartRef.current.destroy();
+        chartRef.current = null;
+      }
+    };
+  }, [labelsKey, valuesKey, title, color]);
+
+  const hasValues = (values || []).some(v => Number(v) > 0);
+  return (
+    <section className="rounded-2xl border border-beige bg-ivory p-4">
+      <h3 className="serif text-lg mb-3">{title}</h3>
+      {hasValues ? (
+        <div className="relative h-72">
+          <canvas ref={canvasRef} role="img" aria-label={title}/>
+        </div>
+      ) : (
+        <p className="text-xs text-cocoa/55 py-12 text-center">{chartError || emptyText}</p>
+      )}
+      {chartError && hasValues && <p className="text-[10px] text-amber-800 mt-2">{chartError}</p>}
+    </section>
+  );
+}
+
+const EXPENSE_CATEGORIES = ['Ads', 'Hosting', 'Software', 'Packaging', 'Other'];
+
+function Analytics({ onUnseenCount }) {
+  const [orders, setOrders] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [expensesError, setExpensesError] = useState('');
+  const [range, setRange] = useState('30d');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sub, setSub] = useState('sales');
+  const [search, setSearch] = useState('');
+  const [logisticsFilter, setLogisticsFilter] = useState('all');
+  const [refreshingTracking, setRefreshingTracking] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState('');
+  const [expenseMonthFilter, setExpenseMonthFilter] = useState('');
+  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
+  const [expenseEditId, setExpenseEditId] = useState(null);
+  const [expenseBusy, setExpenseBusy] = useState(false);
+  const [expenseForm, setExpenseForm] = useState(() => ({
+    month: new Date().toISOString().slice(0, 7),
+    category: 'Other',
+    description: '',
+    amount: ''
+  }));
+  const [productSort, setProductSort] = useState({ key: 'revenue', direction: 'desc' });
+  const aliveRef = useRef(true);
+
+  const loadAll = async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    setError('');
+    try {
+      const [orderResponse, productResponse] = await Promise.all([
+        AdminAPI.call('admin-orders-list', {}),
+        AdminAPI.call('admin-products-list', {})
+      ]);
+      const orderList = Array.isArray(orderResponse.orders) ? orderResponse.orders : [];
+      const productList = Array.isArray(productResponse.products) ? productResponse.products : [];
+      if (!aliveRef.current) return;
+      setOrders(orderList);
+      setProducts(productList);
+      if (onUnseenCount) onUnseenCount(orderList.filter(o => !o.seen_by_admin).length);
+
+      try {
+        const expenseResponse = await AdminAPI.call('admin-expenses-list', {});
+        if (!aliveRef.current) return;
+        setExpenses(Array.isArray(expenseResponse.expenses) ? expenseResponse.expenses : []);
+        setExpensesError('');
+      } catch (expenseError) {
+        if (!aliveRef.current) return;
+        setExpenses([]);
+        setExpensesError(expenseError.message || 'Expenses Edge Functions not deployed yet.');
+      }
+    } catch (loadError) {
+      if (aliveRef.current) setError(loadError.message || 'Unable to load analytics data.');
+    } finally {
+      if (!quiet && aliveRef.current) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    aliveRef.current = true;
+    loadAll();
+    return () => { aliveRef.current = false; };
+  }, []);
+
+  const formatMoney = (value) => '₹' + new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  }).format(Number(value) || 0);
+  const formatDate = (value) => {
+    if (!value) return '—';
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString('en-IN', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    }) : '—';
+  };
+  const dateBounds = useMemo(() => {
+    const now = new Date();
+    if (range === 'all') return { start: null, end: null };
+    if (range === 'custom') {
+      const start = dateFrom ? new Date(dateFrom + 'T00:00:00') : null;
+      const end = dateTo ? new Date(dateTo + 'T23:59:59.999') : null;
+      return { start: start && Number.isFinite(start.getTime()) ? start : null, end: end && Number.isFinite(end.getTime()) ? end : null };
+    }
+    if (range === 'today') {
+      const start = new Date(now);
+      start.setHours(0, 0, 0, 0);
+      return { start, end: now };
+    }
+    if (range === 'month') return { start: new Date(now.getFullYear(), now.getMonth(), 1), end: now };
+    const days = range === '7d' ? 7 : 30;
+    return { start: new Date(now.getTime() - days * 24 * 60 * 60 * 1000), end: now };
+  }, [range, dateFrom, dateTo]);
+
+  const rangeOrders = useMemo(() => orders.filter(order => {
+    const created = new Date(order.created_at || 0);
+    if (!Number.isFinite(created.getTime())) return false;
+    if (dateBounds.start && created < dateBounds.start) return false;
+    if (dateBounds.end && created > dateBounds.end) return false;
+    return true;
+  }), [orders, dateBounds]);
+  const paidOrders = useMemo(() => rangeOrders.filter(order => String(order.payment_status || '').toLowerCase() === 'paid'), [rangeOrders]);
+
+  const productMap = useMemo(() => new Map(products.map(product => [String(product.id), product])), [products]);
+  const profitRows = useMemo(() => paidOrders.map(order => {
+    const items = Array.isArray(order.order_items) ? order.order_items : [];
+    let cogs = 0;
+    let missingCost = false;
+    items.forEach(item => {
+      const product = productMap.get(String(item.product_id));
+      const cost = product && product.cost_price != null ? Number(product.cost_price) : 0;
+      if (!product || product.cost_price == null || cost === 0) missingCost = true;
+      cogs += cost * Math.max(0, Number(item.quantity) || 0);
+    });
+    const revenue = Number(order.total) || 0;
+    const shipping = Number(order.shipping_cost_actual) || 0;
+    const packaging = order.packaging_cost == null ? 30 : (Number(order.packaging_cost) || 0);
+    const fee = Number(order.payment_fee) || 0;
+    const gross = revenue - cogs - shipping - packaging - fee;
+    const margin = revenue > 0 ? gross / revenue * 100 : 0;
+    return { ...order, revenue, cogs, shipping, packaging, fee, gross, margin, missingCost };
+  }), [paidOrders, productMap]);
+
+  const productStats = useMemo(() => {
+    const stats = new Map();
+    products.forEach(product => stats.set(String(product.id), {
+      product_id: product.id,
+      name: product.name || 'Unnamed product',
+      units: 0,
+      revenue: 0,
+      cogs: 0
+    }));
+    paidOrders.forEach(order => {
+      (Array.isArray(order.order_items) ? order.order_items : []).forEach(item => {
+        const key = String(item.product_id);
+        const product = productMap.get(key);
+        const row = stats.get(key) || {
+          product_id: item.product_id,
+          name: item.product_name || 'Unknown product',
+          units: 0,
+          revenue: 0,
+          cogs: 0
+        };
+        const quantity = Math.max(0, Number(item.quantity) || 0);
+        const lineRevenue = item.line_total != null ? Number(item.line_total) : (Number(item.unit_price) || 0) * quantity;
+        const cost = product && product.cost_price != null ? Number(product.cost_price) : 0;
+        row.units += quantity;
+        row.revenue += Number.isFinite(lineRevenue) ? lineRevenue : 0;
+        row.cogs += cost * quantity;
+        stats.set(key, row);
+      });
+    });
+    return [...stats.values()].map(row => ({
+      ...row,
+      gross: row.revenue - row.cogs,
+      margin: row.revenue > 0 ? ((row.revenue - row.cogs) / row.revenue) * 100 : 0,
+      missingCost: row.cogs === 0 && row.units > 0
+    }));
+  }, [products, paidOrders, productMap]);
+
+  const monthlySummary = useMemo(() => {
+    const months = new Map();
+    const monthIsInRange = month => {
+      if (!/^\d{4}-\d{2}$/.test(String(month || ''))) return false;
+      const [year, monthNumber] = String(month).split('-').map(Number);
+      const monthStart = new Date(year, monthNumber - 1, 1);
+      const monthEnd = new Date(year, monthNumber, 0, 23, 59, 59, 999);
+      if (dateBounds.start && monthEnd < dateBounds.start) return false;
+      if (dateBounds.end && monthStart > dateBounds.end) return false;
+      return true;
+    };
+    profitRows.forEach(order => {
+      const month = String(order.created_at || '').slice(0, 7) || 'Unknown';
+      const row = months.get(month) || { month, revenue: 0, cogs: 0, shipping: 0, packaging: 0, fee: 0, expenses: 0, orders: 0 };
+      row.revenue += order.revenue;
+      row.cogs += order.cogs;
+      row.shipping += order.shipping;
+      row.packaging += order.packaging;
+      row.fee += order.fee;
+      row.orders += 1;
+      months.set(month, row);
+    });
+    expenses.filter(expense => monthIsInRange(expense.month)).forEach(expense => {
+      const row = months.get(expense.month) || { month: expense.month, revenue: 0, cogs: 0, shipping: 0, packaging: 0, fee: 0, expenses: 0, orders: 0 };
+      row.expenses += Number(expense.amount) || 0;
+      months.set(expense.month, row);
+    });
+    return [...months.values()].sort((a, b) => b.month.localeCompare(a.month)).map(row => {
+      const costs = row.cogs + row.shipping + row.packaging + row.fee + row.expenses;
+      const net = expensesError ? null : row.revenue - costs;
+      return { ...row, costs, net, margin: net != null && row.revenue > 0 ? net / row.revenue * 100 : null };
+    });
+  }, [profitRows, expenses, dateBounds, expensesError]);
+
+  const missingCostProducts = products.filter(product => product.cost_price == null || Number(product.cost_price) === 0);
+  const revenue = paidOrders.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
+  const unitsSold = paidOrders.reduce((sum, order) => sum + (Array.isArray(order.order_items) ? order.order_items.reduce((n, item) => n + (Number(item.quantity) || 0), 0) : 0), 0);
+  const trackingCounts = rangeOrders.reduce((counts, order) => {
+    const status = String(order.tracking_status || 'pending').toLowerCase();
+    counts[status] = (counts[status] || 0) + 1;
+    return counts;
+  }, {});
+  const lastSync = orders.reduce((latest, order) => {
+    const value = order.tracking_last_updated ? new Date(order.tracking_last_updated).getTime() : 0;
+    return Number.isFinite(value) && value > latest ? value : latest;
+  }, 0);
+  const syncIsStale = !lastSync || Date.now() - lastSync > 2 * 60 * 60 * 1000;
+
+  const filteredOrders = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return rangeOrders.filter(order => {
+      if (logisticsFilter === 'ndr' && String(order.tracking_status).toLowerCase() !== 'ndr') return false;
+      if (logisticsFilter === 'rto' && String(order.tracking_status).toLowerCase() !== 'rto') return false;
+      if (!query) return true;
+      const itemNames = (Array.isArray(order.order_items) ? order.order_items : []).map(item => item.product_name || '').join(' ');
+      const haystack = [
+        order.order_number, order.customer_name, order.email, order.phone,
+        order.awb_number, order.courier_name, order.tracking_status, itemNames
+      ].join(' ').toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [rangeOrders, search, logisticsFilter]);
+
+  const topRevenueProducts = [...productStats].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
+  const topUnitsProducts = [...productStats].sort((a, b) => b.units - a.units).slice(0, 10);
+  const bottomProducts = [...productStats].sort((a, b) => a.units - b.units || a.revenue - b.revenue).slice(0, 5);
+  const sortedProductStats = [...productStats].sort((a, b) => {
+    const av = Number(a[productSort.key]) || 0;
+    const bv = Number(b[productSort.key]) || 0;
+    return (av - bv) * (productSort.direction === 'asc' ? 1 : -1);
+  });
+
+  const refreshTracking = async () => {
+    setRefreshingTracking(true);
+    setRefreshMessage('');
+    try {
+      const result = await AdminAPI.call('admin-tracking-refresh', {});
+      setRefreshMessage(result.message || 'Tracking refresh requested.');
+      await loadAll(true);
+    } catch (refreshError) {
+      setRefreshMessage('Tracking refresh unavailable: ' + (refreshError.message || 'Edge Function not deployed.'));
+    } finally {
+      setRefreshingTracking(false);
+    }
+  };
+
+  const submitExpense = async (event) => {
+    event.preventDefault();
+    const amount = Number(expenseForm.amount);
+    if (!/^\d{4}-\d{2}$/.test(expenseForm.month) || !expenseForm.category || !Number.isFinite(amount) || amount <= 0) {
+      window.alert('Enter a valid month, category and amount greater than zero.');
+      return;
+    }
+    setExpenseBusy(true);
+    try {
+      const payload = {
+        month: expenseForm.month,
+        category: expenseForm.category,
+        description: expenseForm.description.trim(),
+        amount
+      };
+      if (expenseEditId) await AdminAPI.call('admin-expenses-update', { id: expenseEditId, ...payload });
+      else await AdminAPI.call('admin-expenses-create', payload);
+      setExpenseForm({ month: new Date().toISOString().slice(0, 7), category: 'Other', description: '', amount: '' });
+      setExpenseEditId(null);
+      await loadAll(true);
+    } catch (expenseError) {
+      setExpensesError(expenseError.message || 'Unable to save expense.');
+    } finally {
+      setExpenseBusy(false);
+    }
+  };
+  const editExpense = expense => {
+    setExpenseEditId(expense.id);
+    setExpenseForm({
+      month: expense.month || '',
+      category: expense.category || 'Other',
+      description: expense.description || '',
+      amount: expense.amount == null ? '' : String(expense.amount)
+    });
+    setSub('expenses');
+  };
+  const deleteExpense = async expense => {
+    if (!window.confirm('Delete this expense permanently?')) return;
+    try {
+      await AdminAPI.call('admin-expenses-delete', { id: expense.id });
+      await loadAll(true);
+    } catch (expenseError) {
+      setExpensesError(expenseError.message || 'Unable to delete expense.');
+    }
+  };
+
+  const expenseRows = expenses.filter(expense =>
+    (!expenseMonthFilter || expense.month === expenseMonthFilter) &&
+    (expenseCategoryFilter === 'all' || expense.category === expenseCategoryFilter)
+  );
+  const expenseTotal = expenseRows.reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0);
+  const orderCsvRows = list => list.map(order => ({
+    id: order.id,
+    order_number: order.order_number || order.id,
+    created_at: order.created_at,
+    customer_name: order.customer_name,
+    phone: order.phone,
+    email: order.email,
+    address_line: order.address_line,
+    city: order.city,
+    state: order.state,
+    postal_code: order.postal_code,
+    country: order.country,
+    total: order.total,
+    payment_status: order.payment_status,
+    order_status: order.order_status,
+    seen_by_admin: order.seen_by_admin,
+    awb_number: order.awb_number,
+    courier_name: order.courier_name,
+    tracking_status: order.tracking_status,
+    tracking_last_updated: order.tracking_last_updated,
+    tracking_history: order.tracking_history,
+    shipping_cost_actual: order.shipping_cost_actual,
+    packaging_cost: order.packaging_cost,
+    payment_fee: order.payment_fee,
+    order_items: (Array.isArray(order.order_items) ? order.order_items : []).map(item => `${item.product_name || item.product_id} x ${item.quantity} @ ${item.unit_price}`).join(' | ')
+  }));
+  const monthlyCsvRows = monthlySummary.map(row => ({
+    month: row.month,
+    revenue: row.revenue,
+    cogs: row.cogs,
+    shipping: row.shipping,
+    packaging: row.packaging,
+    payment_fee: row.fee,
+    operating_expenses: row.expenses,
+    total_costs: row.costs,
+    net_profit: row.net,
+    margin_percent: row.margin
+  }));
+  const setSort = key => setProductSort(current => ({
+    key,
+    direction: current.key === key && current.direction === 'desc' ? 'asc' : 'desc'
+  }));
+  const tabButton = (id, label) => (
+    <button type="button" onClick={() => setSub(id)}
+      className={cx('px-3 py-2 rounded-full text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.14em] border transition-colors',
+        sub === id ? 'bg-cocoa text-ivory border-cocoa' : 'bg-ivory text-cocoa/65 border-beige hover:border-gold')}>
+      {label}
+    </button>
+  );
+
+  if (loading) return <div className="space-y-3">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="h-20 rounded-2xl skeleton"/>)}</div>;
+  if (error) return <div className="rounded-2xl border border-red-300 bg-red-50 p-4 text-sm text-red-800"><p>{error}</p><button type="button" className="underline mt-2" onClick={() => loadAll()}>Retry</button></div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><h1 className="serif text-3xl">Analytics</h1><p className="text-xs text-cocoa/65 mt-1">Sales, profit, products, logistics and expenses.</p></div>
+        <Btn variant="outline" size="sm" onClick={() => loadAll()}><IconUp className="rotate-180"/>Refresh data</Btn>
+      </div>
+      <div className="grid lg:grid-cols-[1fr_auto] gap-3 items-end">
+        <Field label="Search orders, customers, AWB, tracking or product">
+          <input className={inputCls} value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by order number, customer, AWB, product…"/>
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Btn variant="outline" size="sm" onClick={() => downloadCSV('reviora-all-orders.csv', orderCsvRows(orders))}>Export All Orders (CSV)</Btn>
+          <Btn variant="outline" size="sm" onClick={() => downloadCSV('reviora-filtered-orders.csv', orderCsvRows(filteredOrders))}>Export Filtered Orders (CSV)</Btn>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[9px] uppercase tracking-[0.2em] text-cocoa/50 mr-1">Date range</span>
+        {[
+          ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'],
+          ['month', 'This Month'], ['all', 'All'], ['custom', 'Custom']
+        ].map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setRange(id)}
+            className={cx('px-3 py-2 rounded-full text-[9px] font-bold uppercase tracking-[0.12em] border',
+              range === id ? 'bg-gold text-ivory border-gold' : 'bg-ivory border-beige text-cocoa/70')}>
+            {label}
+          </button>
+        ))}
+        {range === 'custom' && (
+          <div className="flex flex-wrap items-center gap-2 w-full mt-2">
+            <label className="text-[10px] text-cocoa/65">From <input type="date" className={inputCls + ' !w-auto ml-1'} value={dateFrom} onChange={e => setDateFrom(e.target.value)}/></label>
+            <label className="text-[10px] text-cocoa/65">To <input type="date" className={inputCls + ' !w-auto ml-1'} value={dateTo} onChange={e => setDateTo(e.target.value)}/></label>
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2 border-b border-beige pb-3">
+        {tabButton('sales', 'Sales Overview')}
+        {tabButton('profit', 'Profit')}
+        {tabButton('logistics', 'Orders & Logistics')}
+        {tabButton('products', 'Product Performance')}
+        {tabButton('expenses', 'Expenses Ledger')}
+        {tabButton('csv', 'CSV Search & Export')}
+      </div>
+
+      {sub === 'sales' && (
+        <section className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              ['Total Revenue', formatMoney(revenue)],
+              ['Total Orders', paidOrders.length],
+              ['Average Order Value', formatMoney(paidOrders.length ? revenue / paidOrders.length : 0)],
+              ['Units Sold', unitsSold],
+              ['Pending', trackingCounts.pending || 0],
+              ['In Transit', trackingCounts.in_transit || 0],
+              ['Delivered', trackingCounts.delivered || 0],
+              ['NDR / RTO', (trackingCounts.ndr || 0) + (trackingCounts.rto || 0)]
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-2xl border border-beige bg-ivory p-4">
+                <p className="text-[9px] uppercase tracking-[0.18em] text-cocoa/55">{label}</p>
+                <p className="serif text-2xl mt-2 break-words">{value}</p>
+              </div>
+            ))}
+          </div>
+          <p className="text-[10px] text-cocoa/50">Revenue and order value include paid orders only. Logistics counts include every order in the selected date range.</p>
+        </section>
+      )}
+
+      {sub === 'profit' && (
+        <section className="space-y-5">
+          {missingCostProducts.length > 0 && (
+            <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800">
+              <strong>Products Missing Cost:</strong> {missingCostProducts.length} products have no cost price — profit calculation is incomplete. Edit the product to add cost_price.
+            </div>
+          )}
+          {expensesError && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+              Operating expenses could not be loaded. Monthly net profit and margin are shown as unavailable until the admin-expenses-list Edge Function is deployed and returns the ledger.
+            </div>
+          )}
+          {paidOrders.some(order => !Array.isArray(order.order_items)) && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+              Some paid orders are missing their order_items array from admin-orders-list. COGS and product profit are incomplete until the Edge Function returns product_id, quantity, unit_price, line_total and product_name for each item.
+            </div>
+          )}
+          <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
+            <div className="p-4 border-b border-beige"><h2 className="serif text-xl">Per-order profit</h2><p className="text-[10px] text-cocoa/55 mt-1">Gross profit excludes monthly operating expenses, which are deducted in the monthly summary.</p></div>
+            <table className="min-w-full text-xs">
+              <thead className="bg-cream/70 uppercase tracking-wider text-[9px]"><tr>
+                {['Order #', 'Date', 'Revenue', 'COGS', 'Shipping', 'Packaging', 'Payment Fee', 'Gross Profit', 'Margin'].map(h => <th key={h} className="p-3 text-left whitespace-nowrap">{h}</th>)}
+              </tr></thead>
+              <tbody className="divide-y divide-beige/60">
+                {profitRows.map(order => (
+                  <tr key={order.id}>
+                    <td className="p-3 whitespace-nowrap">{order.order_number || order.id}</td>
+                    <td className="p-3 whitespace-nowrap">{formatDate(order.created_at)}</td>
+                    <td className="p-3">{formatMoney(order.revenue)}</td>
+                    <td className="p-3">{formatMoney(order.cogs)}{order.missingCost && <span title="One or more products have missing cost data" className="text-red-700 ml-1">†</span>}</td>
+                    <td className="p-3">{formatMoney(order.shipping)}</td>
+                    <td className="p-3">{formatMoney(order.packaging)}</td>
+                    <td className="p-3">{formatMoney(order.fee)}</td>
+                    <td className="p-3 font-semibold">{formatMoney(order.gross)}</td>
+                    <td className="p-3"><span className={cx('px-2 py-1 rounded-full text-[9px] font-bold', order.margin < 15 ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800')}>{order.margin.toFixed(1)}%</span></td>
+                  </tr>
+                ))}
+                {!profitRows.length && <tr><td colSpan="9" className="p-8 text-center text-cocoa/50">No paid orders in this date range.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
+            <div className="p-4 border-b border-beige"><h2 className="serif text-xl">Monthly summary</h2><p className="text-[10px] text-cocoa/55 mt-1">Net profit = revenue − COGS − logistics/fees − operating expenses.</p></div>
+            <table className="min-w-full text-xs">
+              <thead className="bg-cream/70 uppercase tracking-wider text-[9px]"><tr>{['Month', 'Revenue', 'Total Costs', 'Net Profit', 'Margin'].map(h => <th key={h} className="p-3 text-left">{h}</th>)}</tr></thead>
+              <tbody className="divide-y divide-beige/60">
+                {monthlySummary.map(row => <tr key={row.month}><td className="p-3">{row.month}</td><td className="p-3">{formatMoney(row.revenue)}</td><td className="p-3">{formatMoney(row.costs)}</td><td className="p-3 font-semibold">{row.net == null ? 'Unavailable' : formatMoney(row.net)}</td><td className="p-3">{row.margin == null ? '—' : <span className={cx('px-2 py-1 rounded-full text-[9px] font-bold', row.margin < 15 ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800')}>{row.margin.toFixed(1)}%</span>}</td></tr>)}
+                {!monthlySummary.length && <tr><td colSpan="5" className="p-8 text-center text-cocoa/50">No monthly data yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {sub === 'logistics' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs text-cocoa/70">Last NimbusPost Sync: {lastSync ? formatDate(lastSync) : 'No sync recorded'}</p>
+              {syncIsStale && <p className="text-[10px] text-amber-800 mt-1">Tracking data may be stale (older than 2 hours or never synced).</p>}
+              {refreshMessage && <p className="text-[10px] text-cocoa/65 mt-1">{refreshMessage}</p>}
+            </div>
+            <Btn variant="gold" size="sm" disabled={refreshingTracking} onClick={refreshTracking}>{refreshingTracking ? 'Refreshing…' : 'Refresh Tracking'}</Btn>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" onClick={() => setLogisticsFilter('all')} className={cx('rounded-full border px-3 py-2 text-[9px] uppercase font-bold', logisticsFilter === 'all' ? 'bg-cocoa text-ivory border-cocoa' : 'border-beige')}>All</button>
+            <button type="button" onClick={() => setLogisticsFilter('ndr')} className={cx('rounded-full border px-3 py-2 text-[9px] uppercase font-bold', logisticsFilter === 'ndr' ? 'bg-orange-600 text-white border-orange-600' : 'border-beige')}>NDR ({trackingCounts.ndr || 0})</button>
+            <button type="button" onClick={() => setLogisticsFilter('rto')} className={cx('rounded-full border px-3 py-2 text-[9px] uppercase font-bold', logisticsFilter === 'rto' ? 'bg-red-700 text-white border-red-700' : 'border-beige')}>RTO ({trackingCounts.rto || 0})</button>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
+            <table className="min-w-full text-xs">
+              <thead className="bg-cream/70 uppercase tracking-wider text-[9px]"><tr>{['Order #', 'Customer', 'Date', 'Total', 'Payment', 'AWB', 'Courier', 'Tracking', 'Last Update'].map(h => <th key={h} className="p-3 text-left whitespace-nowrap">{h}</th>)}</tr></thead>
+              <tbody className="divide-y divide-beige/60">
+                {filteredOrders.map(order => <tr key={order.id}>
+                  <td className="p-3 whitespace-nowrap">{order.order_number || order.id}</td>
+                  <td className="p-3">{order.customer_name || '—'}</td>
+                  <td className="p-3 whitespace-nowrap">{formatDate(order.created_at)}</td>
+                  <td className="p-3">{formatMoney(order.total)}</td>
+                  <td className="p-3">{order.payment_status || '—'}</td>
+                  <td className="p-3 font-mono">{order.awb_number || '—'}</td>
+                  <td className="p-3">{order.courier_name || '—'}</td>
+                  <td className="p-3">{String(order.tracking_status || 'pending').replace(/_/g, ' ')}</td>
+                  <td className="p-3 whitespace-nowrap">{formatDate(order.tracking_last_updated)}</td>
+                </tr>)}
+                {!filteredOrders.length && <tr><td colSpan="9" className="p-8 text-center text-cocoa/50">No matching orders.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {sub === 'products' && (
+        <section className="space-y-5">
+          <div className="grid lg:grid-cols-2 gap-4">
+            <ChartPanel title="Top 10 Products by Revenue" labels={topRevenueProducts.map(p => p.name)} values={topRevenueProducts.map(p => Math.round(p.revenue * 100) / 100)} color="#A68A5B"/>
+            <ChartPanel title="Top 10 Products by Units Sold" labels={topUnitsProducts.map(p => p.name)} values={topUnitsProducts.map(p => p.units)} color="#4A3B2A"/>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
+            <div className="p-4 border-b border-beige"><h2 className="serif text-xl">Bottom 5 Products</h2><p className="text-[10px] text-cocoa/55 mt-1">Includes products with zero sales in the selected period.</p></div>
+            <table className="min-w-full text-xs">
+              <thead className="bg-cream/70 uppercase tracking-wider text-[9px]"><tr>{['Product', 'Units Sold', 'Revenue', 'Margin'].map(h => <th key={h} className="p-3 text-left">{h}</th>)}</tr></thead>
+              <tbody className="divide-y divide-beige/60">{bottomProducts.map(row => <tr key={row.product_id} className={row.units === 0 ? 'bg-amber-50/60' : ''}><td className="p-3">{row.name}{row.units === 0 && <span className="ml-2 text-[8px] uppercase font-bold text-amber-800">No sales</span>}</td><td className="p-3">{row.units}</td><td className="p-3">{formatMoney(row.revenue)}</td><td className="p-3">{row.margin.toFixed(1)}%</td></tr>)}</tbody>
+            </table>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
+            <div className="p-4 border-b border-beige"><h2 className="serif text-xl">Product-level profit</h2></div>
+            <table className="min-w-full text-xs">
+              <thead className="bg-cream/70 uppercase tracking-wider text-[9px]"><tr>
+                <th className="p-3 text-left">Product</th>
+                {['units', 'revenue', 'cogs', 'gross', 'margin'].map(key => <th key={key} className="p-3 text-left"><button type="button" onClick={() => setSort(key)} className="uppercase">{key === 'units' ? 'Units Sold' : key === 'margin' ? 'Margin %' : key === 'gross' ? 'Gross Profit' : key.toUpperCase()} ↕</button></th>)}
+              </tr></thead>
+              <tbody className="divide-y divide-beige/60">{sortedProductStats.map(row => <tr key={row.product_id}><td className="p-3">{row.name}</td><td className="p-3">{row.units}</td><td className="p-3">{formatMoney(row.revenue)}</td><td className="p-3">{formatMoney(row.cogs)}</td><td className="p-3">{formatMoney(row.gross)}</td><td className="p-3">{row.margin.toFixed(1)}%</td></tr>)}</tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {sub === 'expenses' && (
+        <section className="space-y-4">
+          {expensesError && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">Expenses Edge Functions not deployed yet or unavailable: {expensesError}. Deploy admin-expenses-list/create/update/delete to enable this ledger.</div>}
+          <form onSubmit={submitExpense} className="rounded-2xl border border-beige bg-ivory p-4 grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <Field label="Month (YYYY-MM)"><input className={inputCls} type="month" required value={expenseForm.month} onChange={e => setExpenseForm(f => ({ ...f, month: e.target.value }))}/></Field>
+            <Field label="Category"><select className={inputCls} value={expenseForm.category} onChange={e => setExpenseForm(f => ({ ...f, category: e.target.value }))}>{EXPENSE_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></Field>
+            <Field label="Description"><input className={inputCls} value={expenseForm.description} onChange={e => setExpenseForm(f => ({ ...f, description: e.target.value }))}/></Field>
+            <Field label="Amount (₹)"><input className={inputCls} type="number" min="0.01" step="0.01" required value={expenseForm.amount} onChange={e => setExpenseForm(f => ({ ...f, amount: e.target.value }))}/></Field>
+            <div className="flex gap-2"><Btn type="submit" variant="gold" size="sm" disabled={expenseBusy}>{expenseBusy ? 'Saving…' : expenseEditId ? 'Update' : 'Add Expense'}</Btn>{expenseEditId && <Btn type="button" variant="outline" size="sm" onClick={() => { setExpenseEditId(null); setExpenseForm({ month: new Date().toISOString().slice(0, 7), category: 'Other', description: '', amount: '' }); }}>Cancel</Btn>}</div>
+          </form>
+          <div className="flex flex-wrap gap-3 items-end">
+            <Field label="Filter month"><input className={inputCls} type="month" value={expenseMonthFilter} onChange={e => setExpenseMonthFilter(e.target.value)}/></Field>
+            <Field label="Filter category"><select className={inputCls} value={expenseCategoryFilter} onChange={e => setExpenseCategoryFilter(e.target.value)}><option value="all">All categories</option>{EXPENSE_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></Field>
+            <p className="text-sm font-semibold pb-2">Filtered total: {formatMoney(expenseTotal)}</p>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
+            <table className="min-w-full text-xs">
+              <thead className="bg-cream/70 uppercase tracking-wider text-[9px]"><tr>{['Month', 'Category', 'Description', 'Amount', 'Actions'].map(h => <th key={h} className="p-3 text-left">{h}</th>)}</tr></thead>
+              <tbody className="divide-y divide-beige/60">
+                {expenseRows.map(expense => <tr key={expense.id}>
+                  <td className="p-3">{expense.month}</td><td className="p-3">{expense.category}</td><td className="p-3">{expense.description || '—'}</td><td className="p-3">{formatMoney(expense.amount)}</td>
+                  <td className="p-3"><div className="flex gap-2"><button type="button" className="underline text-gold" onClick={() => editExpense(expense)}>Edit</button><button type="button" className="underline text-red-700" onClick={() => deleteExpense(expense)}>Delete</button></div></td>
+                </tr>)}
+                {!expenseRows.length && <tr><td colSpan="5" className="p-8 text-center text-cocoa/50">{expensesError ? 'Expenses service is unavailable.' : 'No expenses in this filter.'}</td></tr>}
+              </tbody>
+              <tfoot className="bg-cream/50"><tr><td colSpan="3" className="p-3 font-bold">Monthly / filtered total</td><td className="p-3 font-bold">{formatMoney(expenseTotal)}</td><td/></tr></tfoot>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {sub === 'csv' && (
+        <section className="space-y-4">
+          <div className="rounded-2xl border border-beige bg-ivory p-4">
+            <h2 className="serif text-xl">Search & export</h2>
+            <p className="text-xs text-cocoa/60 mt-1">Search is case-insensitive and filters the orders already loaded by admin-orders-list.</p>
+            <Field label="Search orders"><input className={inputCls} value={search} onChange={e => setSearch(e.target.value)} placeholder="Order number, customer, AWB, product name or status"/></Field>
+            <p className="text-[10px] text-cocoa/55 mt-2">{filteredOrders.length} matching orders from {rangeOrders.length} orders in the selected date range.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Btn variant="outline" onClick={() => downloadCSV('reviora-all-orders.csv', orderCsvRows(orders))}>Export All Orders (CSV)</Btn>
+            <Btn variant="outline" onClick={() => downloadCSV('reviora-filtered-orders.csv', orderCsvRows(filteredOrders))}>Export Filtered Orders (CSV)</Btn>
+            <Btn variant="outline" onClick={() => downloadCSV('reviora-product-profit.csv', productStats.map(row => ({ product_id: row.product_id, product_name: row.name, units_sold: row.units, revenue: row.revenue, cogs: row.cogs, gross_profit: row.gross, margin_percent: row.margin })))}>Export Product Profit Report (CSV)</Btn>
+            <Btn variant="outline" onClick={() => downloadCSV('reviora-monthly-summary.csv', monthlyCsvRows)}>Export Monthly Summary (CSV)</Btn>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -331,7 +1121,8 @@ function Dashboard() {
     const fetchCount = async () => {
       try {
         const r = await AdminAPI.call('admin-orders-list', {});
-        if (alive) setUnseenCount(r.unseen_count || 0);
+        const list = Array.isArray(r.orders) ? r.orders : [];
+        if (alive) setUnseenCount(list.filter(o => !o.seen_by_admin).length);
       } catch (e) {}
     };
     fetchCount();
@@ -362,7 +1153,7 @@ function Dashboard() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3"><IconSparkle className="w-4 h-4 text-gold"/><span className="serif text-lg tracking-[0.22em]">REVÍORA</span><span className="text-[9px] tracking-[0.4em] text-gold font-semibold">ADMIN</span></div>
           <div className="flex items-center gap-2">
-            <a href="./index.html" className="text-[10px] tracking-[0.2em] uppercase text-cocoa/60 hover:text-gold">View Site ↗</a>
+            <a href="./index.html" target="_blank" rel="noopener noreferrer" className="text-[10px] tracking-[0.2em] uppercase text-cocoa/60 hover:text-gold">View Site ↗</a>
             <Btn variant="outline" size="sm" onClick={logout}>Sign out</Btn>
           </div>
         </div>
@@ -383,6 +1174,11 @@ function Dashboard() {
               </span>
             )}
           </button>
+          <button onClick={() => { setView('analytics'); setEditing(null); }}
+            className={cx('px-4 py-3 text-[10px] font-bold tracking-[0.2em] uppercase transition-colors border-b-2',
+              view === 'analytics' ? 'text-gold border-gold' : 'text-cocoa/60 hover:text-cocoa border-transparent')}>
+            Analytics
+          </button>
         </div>
       </header>
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
@@ -395,7 +1191,8 @@ function Dashboard() {
           </>
         )}
 
-        {(view === 'products' || view === 'new' || view === 'edit') && view === 'products' && (<>
+        {view === 'analytics' && <Analytics onUnseenCount={setUnseenCount}/>}
+        {view === 'products' && (<>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
             <div><h1 className="serif text-3xl">Products</h1><p className="text-xs text-cocoa/65 mt-1">Manage the catalogue. Unlisted items are hidden from the public site immediately.</p></div>
             <Btn variant="gold" onClick={() => { setEditing(null); setView('new'); }}><IconPlus/>Add Product</Btn>
@@ -408,7 +1205,7 @@ function Dashboard() {
               <div className="overflow-x-auto rounded-2xl border border-beige bg-ivory">
                 <table className="min-w-full text-sm">
                   <thead className="bg-cream/70 text-[10px] tracking-[0.2em] uppercase text-cocoa/70">
-                    <tr><th className="text-left p-3">Image</th><th className="text-left p-3">Name</th><th className="text-left p-3">SKU</th><th className="text-left p-3">Category</th><th className="text-left p-3">Price</th><th className="text-left p-3">Sale</th><th className="text-left p-3">Availability</th><th className="text-left p-3">Collection</th><th className="text-left p-3">Published</th><th className="text-left p-3">Actions</th></tr>
+                    <tr><th className="text-left p-3">Image</th><th className="text-left p-3">Name</th><th className="text-left p-3">SKU</th><th className="text-left p-3">Category</th><th className="text-left p-3">Price</th><th className="text-left p-3">Sale</th><th className="text-left p-3">Cost</th><th className="text-left p-3">Prior Price</th><th className="text-left p-3">Availability</th><th className="text-left p-3">Collection</th><th className="text-left p-3">Published</th><th className="text-left p-3">Actions</th></tr>
                   </thead>
                   <tbody className="divide-y divide-beige/60">
                     {products.map(p => (
@@ -419,7 +1216,12 @@ function Dashboard() {
                         <td className="p-3 text-cocoa/70">{p.category}</td>
                         <td className="p-3">₹{p.price}</td>
                         <td className="p-3">{p.sale_price ? <span className="text-gold">₹{p.sale_price}</span> : <span className="text-cocoa/40">—</span>}</td>
-                        <td className="p-3 text-cocoa/70">{p.availability || '—'}</td>
+                        <td className="p-3">{p.cost_price != null ? `₹${p.cost_price}` : <span className="text-cocoa/40">—</span>}</td>
+                        <td className="p-3">{p.prior_price != null ? `₹${p.prior_price}` : <span className="text-cocoa/40">—</span>}</td>
+                        <td className="p-3 text-cocoa/70">
+                          {p.availability || '—'}{p.stock != null && <> · {p.stock}</>}
+                          {p.stock != null && Number(p.stock) <= 3 && Number(p.stock) > 0 && <span className="ml-1 px-1.5 py-0.5 rounded-full text-[8px] font-bold uppercase bg-amber-100 text-amber-800">Low</span>}
+                        </td>
                         <td className="p-3 text-cocoa/70">{p.collection_type}</td>
                         <td className="p-3"><button onClick={() => onTogglePublish(p)} className={cx('px-2 py-1 rounded-full text-[9px] font-bold tracking-[0.2em] uppercase', p.published ? 'bg-gold/90 text-ivory' : 'bg-cocoa/20 text-cocoa')}>{p.published ? 'Live' : 'Draft'}</button></td>
                         <td className="p-3"><div className="flex gap-1.5"><button title="Edit" onClick={() => { setEditing(p); setView('edit'); }} className="p-1.5 rounded-full hover:bg-cream"><IconEdit/></button><button title={p.collection_type === 'unlisted' ? 'Relist' : 'Unlist'} onClick={() => onToggleUnlist(p)} className="p-1.5 rounded-full hover:bg-cream"><IconEye/></button><button title="Delete" onClick={() => onDelete(p)} className="p-1.5 rounded-full hover:bg-cream text-red-700"><IconTrash/></button></div></td>
@@ -444,6 +1246,9 @@ function ProductForm({ initial, onCancel, onSaved }) {
     price: initial?.price ?? '', sale_price: initial?.sale_price ?? '', availability: initial?.availability || 'in_stock', stock: initial?.stock ?? '',
     description: initial?.description || '', material: initial?.material || '', care: initial?.care || '',
     collection_type: initial?.collection_type || 'regular', published: initial?.published !== false,
+    cost_price: initial?.cost_price ?? '', prior_price: initial?.prior_price ?? '',
+    try_on_enabled: initial?.try_on_enabled ?? false, model_glb_url: initial?.model_glb_url ?? '',
+    try_on_type: initial?.try_on_type ?? '',
   });
   const [images, setImages] = useState(initial?.images || []);
   const [errors, setErrors] = useState({});
@@ -458,10 +1263,16 @@ function ProductForm({ initial, onCancel, onSaved }) {
     if (!form.price || Number(form.price) <= 0) e.price = 'Price must be greater than 0';
     if (form.sale_price && Number(form.sale_price) >= Number(form.price)) e.sale_price = 'Sale price must be less than regular price';
     if (form.availability === 'in_stock' && form.stock !== '' && Number(form.stock) < 0) e.stock = 'Stock cannot be negative';
+    if (form.prior_price !== '' && Number(form.prior_price) <= Number(form.price)) e.prior_price = 'Prior price must be higher than the regular price';
+    if (form.cost_price !== '' && Number(form.cost_price) < 0) e.cost_price = 'Cost price cannot be negative';
     setErrors(e); return Object.keys(e).length === 0;
   };
 
   const onFile = async (files) => {
+    // NOTE: images are sent as base64 data URLs. The admin-products-create/update
+    // Edge Function must decode and upload them to the product-images Storage bucket,
+    // then store the Storage path. If the Edge Function doesn't handle data URLs,
+    // upload to Storage first and send paths instead.
     const list = Array.from(files || []);
     for (const f of list) {
       if (!f.type.startsWith('image/')) continue;
@@ -489,6 +1300,11 @@ function ProductForm({ initial, onCancel, onSaved }) {
         price: Number(form.price),
         sale_price: form.sale_price === '' ? null : Number(form.sale_price),
         stock: form.stock === '' ? null : Number(form.stock),
+        cost_price: form.cost_price === '' ? null : Number(form.cost_price),
+        prior_price: form.prior_price === '' ? null : Number(form.prior_price),
+        try_on_enabled: !!form.try_on_enabled,
+        model_glb_url: form.model_glb_url || null,
+        try_on_type: form.try_on_type || null,
         images: images.map((im, idx) => ({ url: im.preview || im.url, alt_text: form.name, display_order: idx })),
       };
       if (isEdit) await AdminAPI.call('admin-products-update', { id: initial.id, patch: payload });
@@ -527,6 +1343,19 @@ function ProductForm({ initial, onCancel, onSaved }) {
             </div>
           </section>
           <section className="rounded-3xl border border-beige bg-ivory p-6 space-y-4">
+            <p className="serif text-xl">Profit & compliance</p>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <Field label="Cost price (₹) — optional" error={errors.cost_price}>
+                <input className={inputCls} type="number" min="0" step="0.01" value={form.cost_price ?? ''} onChange={e => upd('cost_price', e.target.value)}/>
+                <p className="text-[10px] text-cocoa/60 mt-1">Wholesale/COGS cost. Used for profit calculation.</p>
+              </Field>
+              <Field label="Prior price (₹) — optional" error={errors.prior_price}>
+                <input className={inputCls} type="number" min="0" step="0.01" value={form.prior_price ?? ''} onChange={e => upd('prior_price', e.target.value)}/>
+                <p className="text-[10px] text-cocoa/60 mt-1">Lowest price in the last 30 days. Required for crossed-out price display (2026 E-Commerce Amendment). Leave blank to hide the crossed-out price.</p>
+              </Field>
+            </div>
+          </section>
+          <section className="rounded-3xl border border-beige bg-ivory p-6 space-y-4">
             <p className="serif text-xl">Description & details</p>
             <Field label="Description"><textarea className={inputCls} rows={4} value={form.description} onChange={e => upd('description', e.target.value)}/></Field>
             <div className="grid sm:grid-cols-2 gap-4"><Field label="Material"><input className={inputCls} value={form.material} onChange={e => upd('material', e.target.value)}/></Field><Field label="Care & precautions"><input className={inputCls} value={form.care} onChange={e => upd('care', e.target.value)}/></Field></div>
@@ -536,6 +1365,29 @@ function ProductForm({ initial, onCancel, onSaved }) {
             <p className="text-xs text-cocoa/60 mt-1">Upload multiple images. Reorder with the arrows. The first image is the primary.</p>
             <div className="mt-4"><input type="file" accept="image/*" multiple onChange={e => onFile(e.target.files)} className="block w-full text-xs file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-[10px] file:font-semibold file:tracking-[0.2em] file:uppercase file:bg-cocoa file:text-ivory hover:file:bg-gold file:cursor-pointer"/></div>
             {images.length > 0 && (<ul className="mt-4 grid grid-cols-3 sm:grid-cols-4 gap-3">{images.map((im, i) => (<li key={i} className="relative group rounded-xl overflow-hidden border border-beige bg-white aspect-[4/5]"><img src={im.preview || im.url} alt="" className="w-full h-full object-cover"/><div className="absolute inset-x-0 bottom-0 p-1.5 flex items-center justify-center gap-1 bg-ivory/90 opacity-0 group-hover:opacity-100 transition-opacity"><button type="button" onClick={() => moveImg(i, -1)} className="p-1 rounded hover:bg-cream" aria-label="Move up"><IconUp className="w-3.5 h-3.5"/></button><button type="button" onClick={() => moveImg(i, 1)} className="p-1 rounded hover:bg-cream" aria-label="Move down"><IconDown className="w-3.5 h-3.5"/></button><button type="button" onClick={() => removeImg(i)} className="p-1 rounded hover:bg-cream text-red-700" aria-label="Remove"><IconClose className="w-3.5 h-3.5"/></button></div>{i === 0 && <span className="absolute top-1.5 left-1.5 bg-gold text-ivory text-[8px] font-bold tracking-[0.2em] uppercase px-2 py-0.5 rounded-full">Primary</span>}</li>))}</ul>)}
+          </section>
+          <section className="rounded-3xl border border-beige bg-ivory p-6 space-y-4">
+            <p className="serif text-xl">Try-on (AR/VR)</p>
+            <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+              <input type="checkbox" className="accent-[#A68A5B]" checked={!!form.try_on_enabled} onChange={e => upd('try_on_enabled', e.target.checked)}/>
+              Enable virtual try-on for this product
+            </label>
+            {form.try_on_enabled && (
+              <div className="grid sm:grid-cols-2 gap-4 mt-2">
+                <Field label="GLB model URL">
+                  <input className={inputCls} value={form.model_glb_url} onChange={e => upd('model_glb_url', e.target.value)} placeholder="models/ring-01.glb or https://..."/>
+                </Field>
+                <Field label="Try-on type">
+                  <select className={inputCls} value={form.try_on_type} onChange={e => upd('try_on_type', e.target.value)}>
+                    <option value="">Select type…</option>
+                    <option value="ring">Ring</option>
+                    <option value="necklace">Necklace</option>
+                    <option value="bracelet">Bracelet</option>
+                    <option value="earring">Earring</option>
+                  </select>
+                </Field>
+              </div>
+            )}
           </section>
         </div>
         <aside className="space-y-6 lg:sticky lg:top-24 h-fit">
@@ -603,18 +1455,6 @@ ReactDOM.createRoot(document.getElementById('admin-root')).render(<AdminRoot/>);
       });
     })();
   </script>
-<script>
-  // Wait for the React app to fully render before loading the widget
-  window.addEventListener('load', function() {
-    setTimeout(function() {
-      var s = document.createElement('script');
-      s.id = 'omnidimension-web-widget';
-      s.src = 'https://omnidim.io/web_widget.js?secret_key=8ae028a2c9df95f5356c8c767d12e32b';
-      s.async = true;
-      document.body.appendChild(s);
-    }, 1500); // 1.5 second delay - safe for slow connections
-  });
-</script>
 </body>
 
 </html>
